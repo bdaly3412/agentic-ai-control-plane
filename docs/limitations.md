@@ -1,7 +1,7 @@
 # Limitations
 
-- One synthetic task, one loopback fixture, one worker implementation. The fixture holds receipts in memory independent of the worker; its own restart loses them. No real model use, hosted account, provider fee measurement or production load evidence.
+- One synthetic durable task, one loopback fixture, one worker implementation. The fixture holds receipts in memory independent of the worker; its own restart loses them. Live protocol probes use one local engine and are not durable task runs. No hosted-provider, measured-spend or production load evidence.
 - No external exactly-once guarantee. Missing or unusable receipts dead-letter rather than replay. A stale process may already have sent a request even though it cannot checkpoint.
-- v1 lifecycle still needs a separate failure state/disposition, scheduled backoff and full cancellation semantics. `resume` claims one eligible run per invocation. A transient receipt lookup failure currently dead-letters rather than scheduling a bounded read-only retry. The CLI test covers one credential-bearing database error; provider redaction and stored-span leakage remain unverified.
-- OpenAI-compatible Chat Completions, native Ollama, provider contracts, tool admission, metadata spans, redaction proofs, grading and cost coverage are not implemented. No protocol or evaluation metrics to report.
-- The checked-in workflow is an unrun remote recipe until the user publishes and the exact commit's result is verified.
+- `resume` claims one eligible run per invocation. Receipt retries are bounded, GET-only and operator-driven; there is no polling service. Cancellation does not undo in-flight work. Migration integrity still depends on preserving the checked-in SQL files.
+- OpenAI-compatible and native Ollama adapters are implemented and tested, but durable provider tasks, tool admission, stored metadata spans, grading and cost coverage are not implemented. The CLI and adapter error tests are not stored-span redaction evidence.
+- GitHub Actions verifies the specific commit it ran. Local Ollama probes are separate from the automated CI recipe.

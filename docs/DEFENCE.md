@@ -15,3 +15,10 @@
 - **Questions:** How do we prove that a positive receipt refers to precisely this payload? What liveness do we give up in the mark-before-send gap? What happens if the receipt store is lost before recovery?
 
 The comparison is about evidence for this policy, not novelty: durable Activities, provider normalization, checkpointing, and tracing already exist elsewhere. PostgreSQL, pg, Drizzle and Vitest supply infrastructure; the original work is the state and recovery policy and the crash experiments that test it. Implementation is AI-assisted; owner review and later publication acceptance remain separate.
+
+## Receipt retries and provider boundary
+
+- **Decision:** retry only a transient receipt read, with eligibility persisted on the database clock. Record `failed` as a run outcome and `dead_letter` as its disposition. Normalize the two chat protocols outside the worker and test them independently.
+- **Rejected:** an adapter retry that reissues the original request. Transport errors and rate limits can leave execution uncertain; repeating a read to learn what happened is not the same as repeating the effect.
+- **Explain:** a failed run may still have committed an external effect. A later GET can supply evidence, but cannot change what happened remotely.
+- **Questions:** Which errors should consume the recovery budget? Why does a missing usage field differ from a reported zero? At 100× concurrency, what would you measure about claim scans, lock contention, connection pool saturation and receipt latency before changing the architecture?
