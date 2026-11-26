@@ -10,11 +10,13 @@ export const runs = pgTable('runs', {
   effectKey: text('effect_key').notNull(),
   effectState: text('effect_state').$type<'intent' | 'potentially_dispatched' | 'checkpointed'>().notNull().default('intent'),
   result: jsonb().$type<Result>(),
-  state: text().$type<'queued' | 'running' | 'succeeded' | 'dead_letter' | 'cancelled'>().notNull().default('queued'),
+  state: text().$type<'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'>().notNull().default('queued'),
+  disposition: text().$type<'dead_letter'>(),
   reason: text().$type<'effect_outcome_unknown' | 'attempts_exhausted' | 'deadline_exceeded'>(),
   generation: integer().notNull().default(0),
   maxAttempts: integer('max_attempts').notNull(),
   leaseUntil: timestamp('lease_until', { withTimezone: true }),
+  nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }),
   deadlineAt: timestamp('deadline_at', { withTimezone: true }).notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
@@ -24,7 +26,7 @@ export const attempts = pgTable('attempts', {
   generation: integer().notNull(),
   startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
   finishedAt: timestamp('finished_at', { withTimezone: true }),
-  outcome: text().$type<'lease_expired' | 'succeeded' | 'dead_letter' | 'cancelled' | 'deferred'>(),
+  outcome: text().$type<'lease_expired' | 'succeeded' | 'dead_letter' | 'cancelled' | 'deferred' | 'receipt_retry'>(),
 }, (table) => [primaryKey({ columns: [table.runId, table.generation] })]);
 
 export type Run = typeof runs.$inferSelect;

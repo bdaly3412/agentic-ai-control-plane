@@ -15,7 +15,7 @@ async function readPayload(request: IncomingMessage) {
 
 type Mode = 'normal' | 'hold_after_effect' | 'hold_without_receipt' | 'drop_without_receipt' | 'truncate' | 'corrupt_receipt' | 'oversize';
 
-export async function startFixture(mode: Mode = 'normal') {
+export async function startFixture(mode: Mode = 'normal', receiptFailures: readonly (429 | 500 | 503 | 'drop')[] = []) {
   const instance = randomUUID();
   const ledger = new Map<string, Receipt>();
   const counts = { posts: 0, effects: 0, reads: 0 };
@@ -26,7 +26,9 @@ export async function startFixture(mode: Mode = 'normal') {
       return;
     }
     if (request.method === 'GET') {
-      counts.reads++;
+      const failure = receiptFailures[counts.reads++];
+      if (failure === 'drop') return response.destroy();
+      if (failure) return response.writeHead(failure).end();
       const receipt = ledger.get(key);
       if (!receipt) response.writeHead(404).end();
       else {

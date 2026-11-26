@@ -2,10 +2,14 @@ import { fork } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { afterEach, beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { enqueue as insertRun, migrate } from '../src/db.js';
 import { startFixture } from '../src/fixture.js';
 import { closeTestDb, setupTestDb } from './database.js';
+
+// A case can observe several distinct barriers. Keep each barrier's 4s bound,
+// but give the subprocess case itself enough time for all phases and cleanup.
+vi.setConfig({ testTimeout: 15_000 });
 
 const workerPath = fileURLToPath(new URL('./worker.mjs', import.meta.url));
 let db: Awaited<ReturnType<typeof setupTestDb>>;
@@ -118,7 +122,7 @@ test.each([
   await kill(first);
   await expired(id);
   expect(await worker(id).exited).toEqual([0, null]);
-  expect(await runRow(id)).toMatchObject({ state: 'dead_letter', effect_state: 'potentially_dispatched', reason: 'effect_outcome_unknown', generation: 2, result: null });
+  expect(await runRow(id)).toMatchObject({ state: 'failed', disposition: 'dead_letter', effect_state: 'potentially_dispatched', reason: 'effect_outcome_unknown', generation: 2, result: null });
   expect(await history(id)).toEqual([{ generation: 1, outcome: 'lease_expired' }, { generation: 2, outcome: 'dead_letter' }]);
   const repeated = worker(id);
   expect(await repeated.exited).toEqual([0, null]);
