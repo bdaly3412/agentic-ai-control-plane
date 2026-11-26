@@ -1,0 +1,30 @@
+# Disposable test database. Host port is assigned dynamically; no persistent data mount.
+services:
+  postgres:
+    image: public.ecr.aws/supabase/postgres@sha256:b15d862126dd2dac02da524696ccfde2dcce2ceaee0a58973b2727befe492706
+    ports:
+      - target: 5432
+        host_ip: 127.0.0.1
+    tmpfs:
+      - /proof
+    environment:
+      POSTGRES_PASSWORD: cp-local-fixture
+    entrypoint: [bash, -ec]
+    command:
+      - |
+        chown postgres:postgres /proof
+        umask 077
+        printf '%s\n' "$$POSTGRES_PASSWORD" > /proof/password
+        chown postgres:postgres /proof/password
+        gosu postgres initdb -D /proof/data -U cp --auth-local=trust --auth-host=scram-sha-256 --pwfile=/proof/password
+        rm /proof/password
+        printf '%s\n' 'host control_plane_test cp all scram-sha-256' >> /proof/data/pg_hba.conf
+        gosu postgres pg_ctl -D /proof/data -o '-k /proof' -w start
+        gosu postgres createdb -h /proof -U cp -T template0 control_plane_test
+        gosu postgres pg_ctl -D /proof/data -m fast -w stop
+        exec gosu postgres postgres -D /proof/data -k /proof -c listen_addresses=0.0.0.0
+    healthcheck:
+      test: [CMD-SHELL, 'PGPASSWORD="$$POSTGRES_PASSWORD" psql -h "$$(hostname -i)" -U cp -d control_plane_test -Atqc "select 1"']
+      interval: 1s
+      timeout: 3s
+      retries: 30

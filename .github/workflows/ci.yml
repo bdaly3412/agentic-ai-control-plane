@@ -1,0 +1,32 @@
+name: ci
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  durability:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: '24.13.0'
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run build
+      - run: npm run test:unit
+      - name: Start a disposable PostgreSQL 17
+        shell: bash
+        run: |
+          docker compose up -d --wait --wait-timeout 60
+          address=$(docker compose port postgres 5432)
+          [[ "$address" =~ ^127\.0\.0\.1:[0-9]+$ ]]
+          printf 'CP_TEST_DATABASE_URL=postgresql://cp:cp-local-fixture@%s/control_plane_test\n' "$address" >> "$GITHUB_ENV"
+      - run: npm run test:integration
+      - run: npm run test:crash
+      - if: always()
+        run: docker compose down
