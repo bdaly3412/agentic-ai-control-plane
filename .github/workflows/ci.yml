@@ -19,6 +19,7 @@ jobs:
       - run: npm run lint
       - run: npm run build
       - run: npm run test:unit
+      - run: npm run test:contract
       - name: Start a disposable PostgreSQL 17
         shell: bash
         run: |
