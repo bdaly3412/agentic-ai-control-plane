@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
-import { cancel, enqueue, migrate, openDb, readiness, status } from './db.js';
+import { cancel, enqueue, enqueueModel, migrate, openDb, readiness, status } from './db.js';
 import { createProvider, ProviderError } from './providers/index.js';
+import { modelKinds, modelLength, modelSelection, modelText } from './model.js';
+import type { ModelSelection } from './model.js';
 import { startFixture } from './fixture.js';
 import { fixtureUrl, provider, task, uuidPattern } from './task.js';
 import { work } from './worker.js';
 
 const usage = `cp run ${task} --provider ${provider} [--message <text>]
+cp run <${modelText}|${modelLength}> --provider <openai-compatible|ollama> --message <text>
 cp status [id] | cp resume [id] | cp cancel <id>
 cp readiness | cp migrate | cp fixture
 cp probe <openai-compatible|ollama> --model <installed-model> [--port <loopback-port>]`;
@@ -24,6 +27,8 @@ async function main() {
       : command === 'probe' ? { model: { type: 'string' }, port: { type: 'string' } } : {},
   });
   const [argument] = positionals;
+  const modelTask = argument === modelText || argument === modelLength ? argument : undefined;
+  const modelKind = modelKinds.find((kind) => kind === values.provider);
   switch (command) {
     case 'probe': {
       if (positionals.length !== 1 || (argument !== 'openai-compatible' && argument !== 'ollama') || typeof values.model !== 'string') throw new UsageError();
@@ -36,7 +41,8 @@ async function main() {
       return;
     }
     case 'run':
-      if (positionals.length !== 1 || argument !== task || values.provider !== provider) throw new UsageError();
+      if (positionals.length !== 1 || !(argument === task && values.provider === provider) &&
+        !(modelTask && modelKind && typeof values.message === 'string')) throw new UsageError();
       break;
     case 'status': case 'resume': case 'cancel':
       if (positionals.length > 1 || (command === 'cancel' && !argument) || (argument && !uuidPattern.test(argument))) throw new UsageError();
@@ -57,10 +63,12 @@ async function main() {
     let result;
     switch (command) {
       case 'run': {
-        const url = fixtureUrl(process.env.CP_FAKE_URL);
-        const id = await enqueue(pool, url, { message: typeof values.message === 'string' ? values.message : 'hello' });
+        const selection = modelTask && modelKind ? modelSelection(modelKind) : undefined;
+        const url = selection ? undefined : fixtureUrl(process.env.CP_FAKE_URL);
+        const payload = { message: typeof values.message === 'string' ? values.message : 'hello' };
+        const id = modelTask && selection ? await enqueueModel(pool, modelTask, selection, payload) : await enqueue(pool, url!, payload);
         try {
-          result = await work(pool, url, { id }) ?? { id, outcome: 'not_claimed' };
+          result = await work(pool, url, { id, models: selection ? [selection] : [] }) ?? { id, outcome: 'not_claimed' };
         } catch {
           console.error(JSON.stringify({ error: 'run_interrupted', id }));
           process.exitCode = 1;
@@ -68,7 +76,15 @@ async function main() {
         }
         break;
       }
-      case 'resume': result = await work(pool, fixtureUrl(process.env.CP_FAKE_URL), { id: argument }); break;
+      case 'resume': {
+        const models: ModelSelection[] = [];
+        for (const kind of modelKinds) {
+          try { models.push(modelSelection(kind)); }
+          catch (error) { if (!(error instanceof ProviderError)) throw error; }
+        }
+        result = await work(pool, process.env.CP_FAKE_URL, { id: argument, models });
+        break;
+      }
       case 'status': result = await status(pool, argument); break;
       case 'cancel': result = { id: argument, cancelled: await cancel(pool, argument!) }; break;
       case 'migrate': await migrate(pool); result = await readiness(pool); break;

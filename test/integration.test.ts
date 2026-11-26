@@ -37,9 +37,9 @@ async function cli(...args: string[]) {
 test('built CLI migrates idempotently, runs the versioned task, and reports attempt history', async () => {
   fixture = await startFixture();
   await expect(cli('readiness')).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining('database_not_ready') });
-  await expect(cli('migrate')).resolves.toEqual({ ready: true, migration: 2 });
-  await expect(cli('migrate')).resolves.toEqual({ ready: true, migration: 2 });
-  await expect(cli('readiness')).resolves.toEqual({ ready: true, migration: 2 });
+  await expect(cli('migrate')).resolves.toEqual({ ready: true, migration: 3 });
+  await expect(cli('migrate')).resolves.toEqual({ ready: true, migration: 3 });
+  await expect(cli('readiness')).resolves.toEqual({ ready: true, migration: 3 });
   await expect(cli('run', 'fake-effect-v1', '--provider', 'not-fake')).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining('--provider fake') });
   const response = await cli('run', 'fake-effect-v1', '--provider', 'fake', '--message', 'cli smoke') as { id: string };
   expect(response).toMatchObject({ id: expect.any(String), outcome: 'succeeded' });
@@ -55,7 +55,7 @@ test('built CLI migrates idempotently, runs the versioned task, and reports atte
   expect(fixture.counts).toEqual({ posts: 1, effects: 1, reads: 0 });
 }, 15_000);
 
-test('migration upgrades populated v1 rows in place without changing historical attempts', async () => {
+test('migration upgrades populated v1 and v2 rows in place without changing historical attempts', async () => {
   const { pool } = db;
   await pool.query(await readFile(new URL('../migrations/001_initial.sql', import.meta.url), 'utf8'));
   await pool.query('CREATE TABLE cp_migrations (version integer PRIMARY KEY); INSERT INTO cp_migrations VALUES (1)');
@@ -75,16 +75,21 @@ test('migration upgrades populated v1 rows in place without changing historical 
   const previous = (await pool.query('SELECT * FROM attempts ORDER BY run_id, generation')).rows;
   const [run, checkpoint] = (await pool.query('SELECT * FROM runs ORDER BY id')).rows;
   await expect(cli('readiness')).rejects.toMatchObject({ code: 1 });
-  await migrate(pool);
-  await expect(cli('readiness')).resolves.toEqual({ ready: true, migration: 2 });
-  expect((await pool.query('SELECT * FROM runs ORDER BY id')).rows).toEqual([
+  await pool.query(await readFile(new URL('../migrations/002_run_lifecycle.sql', import.meta.url), 'utf8'));
+  await pool.query('INSERT INTO cp_migrations VALUES (2)');
+  const v2 = (await pool.query('SELECT * FROM runs ORDER BY id')).rows;
+  expect(v2).toEqual([
     { ...run, state: 'failed', disposition: 'dead_letter', next_attempt_at: null },
     { ...checkpoint, disposition: null, next_attempt_at: null },
   ]);
+  await expect(cli('readiness')).rejects.toMatchObject({ code: 1 });
+  await migrate(pool);
+  await expect(cli('readiness')).resolves.toEqual({ ready: true, migration: 3 });
+  expect((await pool.query('SELECT * FROM runs ORDER BY id')).rows).toEqual(v2.map((row) => ({ ...row, model_fingerprint: null })));
   expect((await pool.query('SELECT * FROM attempts ORDER BY run_id, generation')).rows).toEqual(previous);
   await expect(work(pool, undefined, { id: checkpointId })).resolves.toEqual({ id: checkpointId, outcome: 'succeeded' });
   await expect(status(pool, checkpointId)).resolves.toMatchObject({
-    state: 'succeeded', result: { echoed: 'old' }, generation: 1, attempts: [{ outcome: 'lease_expired' }],
+    state: 'succeeded', result: { echoed: 'old' }, generation: 1, attempts: [{ outcome: 'lease_expired' }], spans: [],
   });
 });
 

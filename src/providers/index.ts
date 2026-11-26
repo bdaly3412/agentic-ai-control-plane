@@ -22,7 +22,7 @@ export type ChatResult = {
 };
 
 export interface ChatProvider {
-  chat(request: ChatRequest): Promise<ChatResult>;
+  chat(request: ChatRequest, deadline?: AbortSignal): Promise<ChatResult>;
 }
 
 export type ProviderErrorCode = 'invalid_config' | 'invalid_request' | 'invalid_response' | 'truncated' | 'streaming_response' |
@@ -237,14 +237,15 @@ export function createProvider(config: ProviderConfig): ChatProvider {
     headers.set('authorization', `Bearer ${token}`);
   }
   return {
-    async chat(request) {
+    async chat(request, deadline) {
       let body: string;
       try {
         body = encodeRequest(model, request);
       } catch {
         throw new ProviderError('invalid_request');
       }
-      const signal = AbortSignal.timeout(timeoutMs);
+      const timeout = AbortSignal.timeout(timeoutMs);
+      const signal = deadline ? AbortSignal.any([timeout, deadline]) : timeout;
       let response: Response;
       try {
         response = await fetch(endpoint, {
