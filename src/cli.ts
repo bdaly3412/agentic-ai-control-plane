@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
 import { cancel, enqueue, migrate, openDb, readiness, status } from './db.js';
+import { createProvider, ProviderError } from './providers/index.js';
 import { startFixture } from './fixture.js';
 import { fixtureUrl, provider, task, uuidPattern } from './task.js';
 import { work } from './worker.js';
 
 const usage = `cp run ${task} --provider ${provider} [--message <text>]
 cp status [id] | cp resume [id] | cp cancel <id>
-cp readiness | cp migrate | cp fixture`;
+cp readiness | cp migrate | cp fixture
+cp probe <openai-compatible|ollama> --model <installed-model> [--port <loopback-port>]`;
 class UsageError extends Error {}
 
 async function main() {
@@ -18,10 +20,21 @@ async function main() {
   }
   const { positionals, values } = parseArgs({
     args, allowPositionals: true, strict: true,
-    options: command === 'run' ? { provider: { type: 'string' }, message: { type: 'string' } } : {},
+    options: command === 'run' ? { provider: { type: 'string' }, message: { type: 'string' } }
+      : command === 'probe' ? { model: { type: 'string' }, port: { type: 'string' } } : {},
   });
   const [argument] = positionals;
   switch (command) {
+    case 'probe': {
+      if (positionals.length !== 1 || (argument !== 'openai-compatible' && argument !== 'ollama') || typeof values.model !== 'string') throw new UsageError();
+      const port = values.port;
+      if (port !== undefined && (typeof port !== 'string' || !/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535)) throw new UsageError();
+      const result = await createProvider({ kind: argument, model: values.model, auth: { kind: 'none' }, timeoutMs: 120_000,
+        ...(port !== undefined ? { baseUrl: `http://127.0.0.1:${port}` } : {}) })
+        .chat({ messages: [{ role: 'user', content: 'Reply with a brief greeting.' }] });
+      console.log(JSON.stringify({ provider: argument, finishReason: result.finishReason, usage: result.usage }));
+      return;
+    }
     case 'run':
       if (positionals.length !== 1 || argument !== task || values.provider !== provider) throw new UsageError();
       break;
@@ -70,6 +83,7 @@ async function main() {
 main().catch((error: unknown) => {
   const command = process.argv[2];
   if (error instanceof UsageError) console.error(usage);
+  else if (error instanceof ProviderError) console.error(JSON.stringify({ error: error.code, status: error.status }));
   else console.error(JSON.stringify({ error: command === 'readiness' ? 'database_not_ready' : 'command_failed' }));
   process.exitCode = 1;
 });

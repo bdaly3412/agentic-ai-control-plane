@@ -9,8 +9,7 @@ import type { Run } from './schema.js';
 import { effectKey, fixtureUrl, parsePayload, provider, task } from './task.js';
 import type { Payload } from './task.js';
 
-const version = 1;
-const initialMigration = new URL('../migrations/001_initial.sql', import.meta.url);
+const migrations = ['001_initial.sql', '002_run_lifecycle.sql'];
 
 export function openDb(connection: string | undefined, schema = 'public') {
   if (!connection) throw new Error('DATABASE_URL is required');
@@ -39,23 +38,28 @@ export async function tx<T>(pool: Pool, body: (client: PoolClient) => Promise<T>
 }
 
 export async function migrate(pool: Pool) {
-  const ddl = await readFile(initialMigration, 'utf8');
   await tx(pool, async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(hashtext('agentic-ai-control-plane:' || current_schema()))");
     await client.query('CREATE TABLE IF NOT EXISTS cp_migrations (version integer PRIMARY KEY)');
     const result = await client.query<{ version: number }>('SELECT version FROM cp_migrations ORDER BY version');
-    if (result.rows.length === 1 && result.rows[0]?.version === version) return;
-    if (result.rows.length) throw new Error('unsupported migration history');
-    await client.query(ddl);
-    await client.query('INSERT INTO cp_migrations (version) VALUES ($1)', [version]);
+    if (result.rows.length > migrations.length || result.rows.some(({ version }, i) => version !== i + 1)) {
+      throw new Error('unsupported migration history');
+    }
+    for (const [i, file] of migrations.entries()) {
+      if (i < result.rows.length) continue;
+      await client.query(await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8'));
+      await client.query('INSERT INTO cp_migrations (version) VALUES ($1)', [i + 1]);
+    }
   });
 }
 
 export async function readiness(pool: Pool) {
   const result = await pool.query<{ version: number }>(`SELECT version FROM cp_migrations
-    WHERE to_regclass('runs') IS NOT NULL AND to_regclass('attempts') IS NOT NULL`);
-  if (result.rows.length !== 1 || result.rows[0]?.version !== version) throw new Error('database migration is not ready');
-  return { ready: true, migration: version };
+    WHERE to_regclass('runs') IS NOT NULL AND to_regclass('attempts') IS NOT NULL ORDER BY version`);
+  if (result.rows.length !== migrations.length || result.rows.some(({ version }, i) => version !== i + 1)) {
+    throw new Error('database migration is not ready');
+  }
+  return { ready: true, migration: migrations.length };
 }
 
 export async function enqueue(pool: Pool, url: string, input: Payload) {
