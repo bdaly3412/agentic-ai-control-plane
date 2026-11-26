@@ -11,11 +11,12 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "npm run build && vitest run",
-    "test:unit": "vitest run test/task.test.ts",
+    "test:unit": "vitest run test/task.test.ts test/evaluation",
     "test:contract": "vitest run test/contract",
-    "test:integration": "npm run build && vitest run test/integration.test.ts",
+    "test:integration": "npm run build && vitest run test/integration.test.ts test/model.test.ts",
     "test:crash": "npm run build && vitest run test/durability.test.ts",
-    "cp": "node dist/cli.js"
+    "cp": "node dist/cli.js",
+    "eval:v1": "node dist/evaluation/cli.js"
   },
   "dependencies": { "drizzle-orm": "0.45.2", "pg": "8.23.0" },
   "devDependencies": {
