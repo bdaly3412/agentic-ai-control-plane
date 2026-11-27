@@ -1,12 +1,23 @@
 # Agentic AI Control Plane
 
-A local execution kernel for bounded, versioned tasks. It is built to answer a question that comes up as soon as a model-driven task can change something outside its own process: **what should a replacement worker do when the previous worker may have acted, but never saved the acknowledgment?**
+## What problem does this solve?
 
-Retrying can duplicate the effect. Stopping every interrupted run throws away work that can be recovered. The kernel makes that decision explicit: reuse a validated checkpoint, reconcile a matching receipt, or stop with the effect outcome marked unknown. PostgreSQL fences stale workers out of local writes; it cannot undo or lock a remote effect.
+**An AI task can do something successfully and still lose the reply that says it worked.** Imagine an assistant asks another service to create a support ticket. The service creates it, but the assistant crashes before saving the reply. If it tries again after restarting, it could create a duplicate. If it gives up on every interrupted task, it can leave recoverable work unfinished. A timeout alone doesn't tell it which choice is safe.
 
-This is intentionally a single-operator CLI and one database. It makes the recovery policy inspectable and reproducible without a broker, hosted service, or paid model. The synthetic effect fixture controls when a request takes effect and when the acknowledgment arrives, so tests can verify both facts independently.
+This project demonstrates a better rule: **check what you know before acting again.** It records what it intends to do before sending a request. After a restart, it reuses a result it already saved, checks for matching proof from a service that offers it, or stops and reports that the outcome is unknown. It can retry a temporary failure while *looking up* proof; it does not resend a request that may already have taken effect.
 
-**Current scope:** one PostgreSQL worker runs a synthetic effect task, a model text task, and a model task with one read-only tool. It records attempts, effect certainty, failure disposition and metadata spans. Transient fixture receipt lookups can retry; an ambiguous effect or chat POST never does. A separate scripted evaluation reports execution, grades and accounting coverage independently.
+The support ticket is an example, not a live integration. The demo uses a local test service so you can interrupt a run and check exactly what happened, without a paid model, account, or external side effect.
+
+## What you can do with it
+
+| Try this | What it shows |
+| --- | --- |
+| Run a demo task and look up its ID | See what the task intended, what it saved, and how many attempts it took. |
+| Run the crash tests | See a saved result reused, a lost reply recovered from proof, and an uncertain outcome stopped without sending the request again. The tests also check that an older worker can't overwrite the result after losing ownership. |
+| Run a local model task | Use Ollama through either its own API or its OpenAI-compatible API. A separate task can ask the model for one narrowly scoped read-only action: count characters as Unicode code points. The model can't choose arbitrary tools. |
+| Run the scripted evaluation | See the difference between a task that finished, an answer that passed grading, and a run with enough information to calculate a cost. The prices are synthetic, not actual spend. |
+
+This is a local command-line tool backed by PostgreSQL, not a hosted service or a guarantee that every external action happens exactly once. Start with the no-model demo below; the [architecture](docs/architecture.md) explains how the safeguards work.
 
 ## Quick start
 
