@@ -1,6 +1,6 @@
 # Contributing
 
-Use the pinned Node/npm versions and disposable PostgreSQL setup in the [quick start](README.md#run-locally-bash--git-bash). Never aim the suite at an existing project database. The CI path requires no model or hosted account.
+Use the pinned Node/npm versions and disposable PostgreSQL setup in the [quick start](README.md#quick-start). Never aim the suite at an existing project database. The CI path requires no model or hosted account.
 
 ## Before opening a pull request
 
