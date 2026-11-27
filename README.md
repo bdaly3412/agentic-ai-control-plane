@@ -12,6 +12,8 @@ This is intentionally a single-operator CLI and one database. It makes the recov
 
 You need Node **24.13.0**, npm **11.8.0**, and a running Docker engine with Compose (start Docker Desktop on Windows). You don't need Ollama or an API key for the demo or tests. Run these commands **inside the cloned repository**. Use one shell throughout: PowerShell and Bash set environment variables differently.
 
+[Start PostgreSQL](#1-build-the-cli-and-start-postgresql) · [Connect and migrate](#2-connect-and-migrate) · [Run a task](#3-run-your-first-task-no-model-required) · [Test recovery](#4-see-crash-recovery-in-action) · [Common errors](#common-errors)
+
 ### 1. Build the CLI and start PostgreSQL
 
 These commands work in PowerShell and Bash. If you've already built the project and Compose says PostgreSQL is `Healthy`, skip to step 2.
@@ -57,14 +59,18 @@ Both should print `{"ready":true,"migration":3}`. If you open a new terminal or 
 
 ### 3. Run your first task (no model required)
 
-In a **second terminal**, open the same repository folder and run `npm run -s cp -- fixture`. Leave it running. Copy the URL it prints (including the final path segment) into the **first terminal**:
+In a **second terminal**, open the same repository folder and run `npm run -s cp -- fixture`. Leave it running. It prints one URL, starting with `http://127.0.0.1:`. Copy the entire URL, including the final path segment.
 
 **PowerShell:**
 
+In the **first terminal**, run the block below. When you see `Paste only the fixture URL:`, paste the plain URL and press Enter. Do not paste the next command at the prompt, and omit any `@url:`, backticks or quotes around the URL.
+
 ```powershell
-$env:CP_FAKE_URL = Read-Host 'Paste the fixture URL'
-$run = npm run -s cp -- run fake-effect-v1 --provider fake | ConvertFrom-Json
-$run
+$env:CP_FAKE_URL = (Read-Host 'Paste only the fixture URL').Trim()
+if ($env:CP_FAKE_URL -notmatch '^http://127\.0\.0\.1:[0-9]+/[0-9a-f-]{36}$') { throw 'Copy the full plain URL from the running fixture.' }
+$runJson = npm run -s cp -- run fake-effect-v1 --provider fake
+if ($LASTEXITCODE -ne 0 -or -not $runJson) { throw 'Run did not return an ID. See Common errors below.' }
+$run = $runJson | ConvertFrom-Json
 npm run cp -- status $run.id
 ```
 
@@ -89,6 +95,18 @@ Look for `state: "succeeded"`, `effectState: "checkpointed"`, and one attempt in
 In the first terminal, run `npm run test:crash`. The tests start their own fixture and kill real worker subprocesses. Look for the cases where a matching receipt recovers the run without another POST and where no usable receipt leads to `effect_outcome_unknown`.
 
 For the full checks, run `npm run typecheck`, `npm run lint`, and `npm test -- --reporter=verbose`. Stop the manual fixture with Ctrl+C when done. Keep PostgreSQL for the optional examples below, or run `docker compose down` to discard the local test database.
+
+## Common errors
+
+| What you see | What to do |
+| --- | --- |
+| PowerShell says `address=$(...)` is not recognized | That's Bash syntax. Use the PowerShell block in [step 2](#2-connect-and-migrate). You don't need to reinstall or recreate a healthy database. |
+| A prompt waits for input, or you pasted a command into it | Press Ctrl+C if it is still waiting. Run step 3 again. `Read-Host` displays the text in quotes as its prompt; it does not assign that text. At the prompt, paste only the fixture URL and press Enter. |
+| `command_failed` when running `fake-effect-v1` | Run `npm run cp -- readiness` in the same terminal. If it succeeds, check that the fixture is still running and `CP_FAKE_URL` is its latest full URL. If readiness fails, use the next row. |
+| `database_not_ready`, or tests say `CP_TEST_DATABASE_URL` is missing | Start PostgreSQL with `docker compose up -d --wait --wait-timeout 60`, then repeat [step 2](#2-connect-and-migrate) in the terminal running the commands. A new terminal does not inherit variables from another open terminal, and a recreated container may have a new port. |
+| `PropertyNotFoundException` when reading `$run.id` | The run command returned no usable result. Fix the preceding error and run step 3 again; don't call `status` without a run ID if you want to inspect that specific run. |
+| Run status says `effect_outcome_unknown` | The worker could not establish what happened remotely. Inspect `reason`, `attempts`, and `spans`. Do not enqueue a replacement to force a retry: that creates a new run and could duplicate an effect. The crash suite deliberately exercises this outcome. |
+| `npm ci` reports the ESLint deprecation warning | If `npm ci` finishes successfully, continue. If Windows reports `EPERM` while replacing `node_modules`, stop any running tests in that checkout and retry the install. |
 
 ## Optional: run a local model
 
