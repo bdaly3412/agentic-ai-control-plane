@@ -1,0 +1,22 @@
+{
+  "fixtureVersion": "1.0.0",
+  "configVersion": "1.0.0",
+  "replicates": 3,
+  "model": "scripted-chat-v1",
+  "rates": { "inputToken": 2, "outputToken": 3, "localFeePerCall": 5 },
+  "tokens": { "input": 12, "text": 4, "http_503": 0, "invalid_json": 2 },
+  "tasks": [
+    { "id": "add", "provider": "openai-compatible", "prompt": "Add 17 and 25. Return only the integer.", "answer": { "kind": "text", "value": "42" }, "reply": { "kind": "text", "text": "42" } },
+    { "id": "sort", "provider": "ollama", "prompt": "Sort pear, apple, lime alphabetically. Return only comma-separated words with no spaces.", "answer": { "kind": "text", "value": "apple,lime,pear" }, "reply": { "kind": "text", "text": "apple,lime,pear" } },
+    { "id": "extract", "provider": "openai-compatible", "prompt": "Extract the ID from 'ticket A17 opened'. Return only a JSON object with key id.", "answer": { "kind": "object", "value": { "id": "A17" } }, "reply": { "kind": "text", "text": "{\"id\":\"A17\"}" } },
+    { "id": "convert", "provider": "ollama", "prompt": "Convert one hour to minutes. Return only the integer.", "answer": { "kind": "text", "value": "60" }, "reply": { "kind": "text", "text": "60" } },
+    { "id": "classify", "provider": "openai-compatible", "prompt": "Classify 'snow' as HOT or COLD. Return only the uppercase label.", "answer": { "kind": "text", "value": "COLD" }, "reply": { "kind": "text", "text": "COLD" } },
+    { "id": "structured", "provider": "ollama", "prompt": "Return only a JSON object with ready set to true and count set to 2.", "answer": { "kind": "object", "value": { "ready": true, "count": 2 } }, "reply": { "kind": "text", "text": "{\"count\":2, \"ready\":true}" } },
+    { "id": "substring", "provider": "openai-compatible", "prompt": "Return only the text between brackets in 'before [delta] after'.", "answer": { "kind": "text", "value": "delta" }, "reply": { "kind": "text", "text": "delta" } },
+    { "id": "uppercase", "provider": "ollama", "prompt": "Convert 'maple' to uppercase. Return only the converted word.", "answer": { "kind": "text", "value": "MAPLE" }, "reply": { "kind": "text", "text": "MAPLE" } },
+    { "id": "wrong-math", "provider": "openai-compatible", "prompt": "Subtract 3 from 12. Return only the integer.", "answer": { "kind": "text", "value": "9" }, "reply": { "kind": "text", "text": "8" } },
+    { "id": "wrong-type", "provider": "ollama", "prompt": "Return only a JSON object with the numeric field count equal to 4.", "answer": { "kind": "object", "value": { "count": 4 } }, "reply": { "kind": "text", "text": "{\"count\":\"4\"}" } },
+    { "id": "http-unavailable", "provider": "openai-compatible", "prompt": "Return only the word unavailable.", "answer": { "kind": "text", "value": "unavailable" }, "reply": { "kind": "http_503" } },
+    { "id": "malformed-response", "provider": "ollama", "prompt": "Return only the word malformed.", "answer": { "kind": "text", "value": "malformed" }, "reply": { "kind": "invalid_json" } }
+  ]
+}

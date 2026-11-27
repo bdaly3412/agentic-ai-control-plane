@@ -8,8 +8,10 @@ import { attempts, runs } from './schema.js';
 import type { Run } from './schema.js';
 import { effectKey, fixtureUrl, parsePayload, provider, task } from './task.js';
 import type { Payload } from './task.js';
+import type { ModelSelection, ModelTask } from './model.js';
+import { runSpans } from './spans.js';
 
-const migrations = ['001_initial.sql', '002_run_lifecycle.sql'];
+const migrations = ['001_initial.sql', '002_run_lifecycle.sql', '003_model_runs_and_spans.sql'];
 
 export function openDb(connection: string | undefined, schema = 'public') {
   if (!connection) throw new Error('DATABASE_URL is required');
@@ -55,7 +57,8 @@ export async function migrate(pool: Pool) {
 
 export async function readiness(pool: Pool) {
   const result = await pool.query<{ version: number }>(`SELECT version FROM cp_migrations
-    WHERE to_regclass('runs') IS NOT NULL AND to_regclass('attempts') IS NOT NULL ORDER BY version`);
+    WHERE to_regclass('runs') IS NOT NULL AND to_regclass('attempts') IS NOT NULL
+      AND to_regclass('run_spans') IS NOT NULL ORDER BY version`);
   if (result.rows.length !== migrations.length || result.rows.some(({ version }, i) => version !== i + 1)) {
     throw new Error('database migration is not ready');
   }
@@ -72,19 +75,32 @@ export async function enqueue(pool: Pool, url: string, input: Payload) {
   return id;
 }
 
+export async function enqueueModel(pool: Pool, modelTask: ModelTask, selection: ModelSelection, input: Payload) {
+  const id = randomUUID();
+  const payload = parsePayload(input);
+  await drizzle(pool).insert(runs).values({ id, task: modelTask, provider: selection.kind,
+    modelFingerprint: selection.fingerprint, payload, effectKey: effectKey(id, payload, modelTask),
+    maxAttempts: 3, deadlineAt: sql`clock_timestamp() + interval '5 minutes'` });
+  return id;
+}
+
 export async function status(pool: Pool, id?: string) {
   const db = drizzle(pool);
   if (!id) return db.select().from(runs).orderBy(asc(runs.createdAt), asc(runs.id));
   const [run] = await db.select().from(runs).where(eq(runs.id, id));
   if (!run) return null;
-  return { ...run, attempts: await db.select().from(attempts).where(eq(attempts.runId, id)).orderBy(asc(attempts.generation)) };
+  return { ...run, attempts: await db.select().from(attempts).where(eq(attempts.runId, id)).orderBy(asc(attempts.generation)),
+    spans: await runSpans(pool, id) };
 }
 
 export type LockedRun = {
   id: string;
   state: Run['state'];
   effect_state: Run['effectState'];
-  fixture_url: string;
+  task: Run['task'];
+  provider: Run['provider'];
+  fixture_url: string | null;
+  model_fingerprint: string | null;
   payload: Payload;
   effect_key: string;
   generation: number;

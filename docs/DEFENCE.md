@@ -22,3 +22,10 @@ The comparison is about evidence for this policy, not novelty: durable Activitie
 - **Rejected:** an adapter retry that reissues the original request. Transport errors and rate limits can leave execution uncertain; repeating a read to learn what happened is not the same as repeating the effect.
 - **Explain:** a failed run may still have committed an external effect. A later GET can supply evidence, but cannot change what happened remotely.
 - **Questions:** Which errors should consume the recovery budget? Why does a missing usage field differ from a reported zero? At 100× concurrency, what would you measure about claim scans, lock contention, connection pool saturation and receipt latency before changing the architecture?
+
+## Durable models, tools and evaluation
+
+- **Decision:** journal chat requests as potentially costly effects. A task defines whether one narrowly scoped tool is available; the tool validates the whole call before computing. Store telemetry separately from checkpoint values and report grades separately from execution.
+- **Rejected:** infer execution from HTTP failure or let a model choose tools dynamically. A transport failure provides no authoritative execution receipt, and model output cannot authorize its own actions.
+- **Explain:** a successful checkpoint, a passing grade, and complete cost coverage can all differ for the same task. Preserving those distinctions is more useful than a single success flag.
+- **Questions:** How would you verify an endpoint's real replay contract? What still happens to a worker's external request after its lease expires? How would you prove accounting coverage without access to the provider's billing records?

@@ -1,34 +1,49 @@
 import type { Pool } from 'pg';
 import { finishAttempt, tx } from './db.js';
 import type { LockedRun } from './db.js';
-import { effectKey, fixtureUrl, parsePayload, validateReceipt } from './task.js';
+import { effectKey, fixtureUrl, parsePayload, task, validateReceipt } from './task.js';
 import type { Payload, Result } from './task.js';
+import { modelRequest, modelResult } from './model.js';
+import type { ModelResult, ModelSelection } from './model.js';
+import type { ChatResult } from './providers/index.js';
+import { endSpans, recordToolSpan, startSpan } from './spans.js';
+import type { SpanOutcome, SpanStep, ToolSpan, Usage } from './spans.js';
 
 type Outcome = 'succeeded' | 'failed' | 'receipt_retry' | 'lost_lease';
 type Barrier = 'claimed' | 'potentially_dispatched' | 'before_checkpoint' | 'checkpointed';
-type WorkOptions = { id?: string; leaseMs?: number; onBarrier?: (point: Barrier) => Promise<void> };
+type WorkOptions = { id?: string; leaseMs?: number; models?: readonly ModelSelection[]; onBarrier?: (point: Barrier) => Promise<void> };
 
-// Row selection and generation advance are one transaction, separate from all fixture I/O.
-async function claim(pool: Pool, id: string | undefined, leaseMs: number, url: string | undefined) {
+// Row selection and generation advance are one transaction, separate from all HTTP I/O.
+async function claim(pool: Pool, id: string | undefined, leaseMs: number | undefined, url: string | undefined, fingerprints: string[]) {
   return tx(pool, async (client): Promise<LockedRun | { id: string; outcome: Outcome } | null> => {
     const selected = await client.query<LockedRun>(`SELECT * FROM runs
       WHERE ($1::uuid IS NULL OR id = $1)
         AND (state = 'queued' OR (state = 'running' AND lease_until <= clock_timestamp()))
         AND (next_attempt_at IS NULL OR next_attempt_at <= clock_timestamp())
-        AND (fixture_url = $2 OR effect_state = 'checkpointed' OR deadline_at <= clock_timestamp())
-      ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED`, [id ?? null, url ?? null]);
+        AND (fixture_url = $2 OR model_fingerprint = ANY($3::text[])
+          OR effect_state = 'checkpointed' OR deadline_at <= clock_timestamp()
+          OR (model_fingerprint IS NOT NULL AND effect_state = 'potentially_dispatched'))
+      ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED`, [id ?? null, url ?? null, fingerprints]);
     const run = selected.rows[0];
     if (!run) return null;
-    if (run.state === 'running') await finishAttempt(client, run.id, run.generation, 'lease_expired');
-    const result = await client.query<LockedRun>(`UPDATE runs
-      SET state = 'running', generation = generation + 1, next_attempt_at = NULL,
-          lease_until = least(deadline_at, clock_timestamp() + $2::integer * interval '1 millisecond')
-      WHERE id = $1 AND generation < max_attempts AND deadline_at > clock_timestamp() AND fixture_url = $3
-      RETURNING *`, [run.id, leaseMs, url ?? null]);
-    const claimed = result.rows[0];
-    if (claimed) {
-      await client.query('INSERT INTO attempts (run_id, generation) VALUES ($1, $2)', [claimed.id, claimed.generation]);
-      return claimed;
+    const uncertainModel = run.task !== task && run.effect_state === 'potentially_dispatched';
+    if (run.state === 'running') {
+      await finishAttempt(client, run.id, run.generation, 'lease_expired');
+      await endSpans(client, run, null, 'interrupted');
+    }
+    // Only a fixture can reconcile a potential dispatch; no model replacement attempt is started.
+    if (!uncertainModel) {
+      const result = await client.query<LockedRun>(`UPDATE runs
+        SET state = 'running', generation = generation + 1, next_attempt_at = NULL,
+            lease_until = least(deadline_at, clock_timestamp() + $2::integer * interval '1 millisecond')
+        WHERE id = $1 AND generation < max_attempts AND deadline_at > clock_timestamp()
+          AND (fixture_url = $3 OR model_fingerprint = ANY($4::text[]))
+        RETURNING *`, [run.id, leaseMs ?? (run.task === task ? 5000 : 32_000), url ?? null, fingerprints]);
+      const claimed = result.rows[0];
+      if (claimed) {
+        await client.query('INSERT INTO attempts (run_id, generation) VALUES ($1, $2)', [claimed.id, claimed.generation]);
+        return claimed;
+      }
     }
     if (run.effect_state === 'checkpointed') {
       await client.query("UPDATE runs SET state = 'succeeded', lease_until = NULL WHERE id = $1", [run.id]);
@@ -42,18 +57,23 @@ async function claim(pool: Pool, id: string | undefined, leaseMs: number, url: s
   });
 }
 
-type Mutation = 'dispatch' | 'renew' | 'checkpoint' | 'succeeded' | 'failed' | 'receipt_retry';
+type Mutation = 'dispatch' | 'renew' | 'observe' | 'checkpoint' | 'succeeded' | 'failed' | 'denied' | 'receipt_retry';
 const mutations = {
   dispatch: ["effect_state = 'potentially_dispatched'", 'intent'],
   renew: ["lease_until = least(deadline_at, clock_timestamp() + $3::integer * interval '1 millisecond')", 'potentially_dispatched'],
+  observe: ['lease_until = lease_until', 'potentially_dispatched'],
   checkpoint: ["effect_state = 'checkpointed', result = $3::jsonb", 'potentially_dispatched'],
   succeeded: ["state = 'succeeded', lease_until = NULL", 'checkpointed'],
   failed: ["state = 'failed', disposition = 'dead_letter', lease_until = NULL, reason = 'effect_outcome_unknown'", 'potentially_dispatched'],
+  denied: ["state = 'failed', disposition = 'dead_letter', lease_until = NULL, reason = 'tool_denied'", 'potentially_dispatched'],
   receipt_retry: [`state = 'queued', lease_until = NULL, next_attempt_at = least(deadline_at,
     clock_timestamp() + least(30, power(2, least(generation - 1, 5))) * interval '1 second')`, 'potentially_dispatched'],
 } as const;
 
-async function mutate(pool: Pool, run: LockedRun, change: Mutation, arg?: number | Result) {
+type SpanEvent = { step: SpanStep; outcome?: SpanOutcome; usage?: Usage };
+
+async function mutate(pool: Pool, run: LockedRun, change: Mutation, arg?: number | Result | ModelResult,
+  span?: SpanEvent, tool?: ToolSpan) {
   const [set, expected] = mutations[change];
   return tx(pool, async (client) => {
     // Recheck database time after taking the lock, even if a concurrent writer made no update.
@@ -64,8 +84,13 @@ async function mutate(pool: Pool, run: LockedRun, change: Mutation, arg?: number
         AND lease_until > clock_timestamp() AND deadline_at > clock_timestamp()
       RETURNING floor(extract(epoch FROM (lease_until - clock_timestamp())) * 1000)::integer AS remaining_ms`, params);
     const row = result.rows[0];
-    if (row && (change === 'succeeded' || change === 'failed' || change === 'receipt_retry')) {
-      await finishAttempt(client, run.id, run.generation, change === 'failed' ? 'dead_letter' : change);
+    if (row && span) {
+      if (span.outcome === undefined) await startSpan(client, run, span.step);
+      else await endSpans(client, run, span.step, span.outcome, span.usage);
+    }
+    if (row && tool) await recordToolSpan(client, run, tool);
+    if (row && (change === 'succeeded' || change === 'failed' || change === 'denied' || change === 'receipt_retry')) {
+      await finishAttempt(client, run.id, run.generation, change === 'failed' || change === 'denied' ? 'dead_letter' : change);
     }
     return row;
   });
@@ -114,32 +139,63 @@ async function receipt(url: string, key: string, payload: Payload, timeout: numb
   }
 }
 
-export async function work(pool: Pool, configuredUrl: string | undefined, { id, leaseMs = 5000, onBarrier }: WorkOptions = {}) {
-  if (!Number.isInteger(leaseMs) || leaseMs < 250 || leaseMs > 60_000) throw new Error('invalid lease duration');
+export async function work(pool: Pool, configuredUrl: string | undefined, { id, leaseMs, models = [], onBarrier }: WorkOptions = {}) {
+  if (leaseMs !== undefined && (!Number.isInteger(leaseMs) || leaseMs < 250 || leaseMs > 60_000)) throw new Error('invalid lease duration');
   const url = configuredUrl ? fixtureUrl(configuredUrl) : undefined;
-  const claimed = await claim(pool, id, leaseMs, url);
+  const claimed = await claim(pool, id, leaseMs, url, models.map(({ fingerprint }) => fingerprint));
   if (!claimed || 'outcome' in claimed) return claimed;
   const run = claimed;
   const reply = (outcome: Outcome) => ({ id: run.id, outcome });
-  async function finish(change: 'succeeded' | 'failed' | 'receipt_retry') {
-    return reply(await mutate(pool, run, change) ? change : 'lost_lease');
+  async function finish(change: 'succeeded' | 'failed' | 'denied' | 'receipt_retry', span?: SpanEvent, tool?: ToolSpan) {
+    if (!await mutate(pool, run, change, undefined, span, tool)) return reply('lost_lease');
+    return reply(change === 'denied' ? 'failed' : change);
   }
   await onBarrier?.('claimed');
   if (run.effect_state === 'checkpointed') return finish('succeeded');
-  if (!url || run.fixture_url !== url) throw new Error('claim invariant: expected matching fixture');
-  const trustedUrl = url;
   const payload = parsePayload(run.payload);
-  if (run.effect_key !== effectKey(run.id, payload)) throw new Error('persisted effect key does not match the run and payload');
+  if (run.effect_key !== effectKey(run.id, payload, run.task)) throw new Error('persisted effect key does not match the run and payload');
   const fresh = run.effect_state === 'intent';
+  const isModel = run.task !== task;
+  const selection = isModel ? models.find(({ kind, fingerprint }) => kind === run.provider && fingerprint === run.model_fingerprint) : undefined;
+  if (isModel && (!selection || !fresh)) throw new Error('claim invariant: expected matching model intent');
+  if (!isModel && (!url || run.fixture_url !== url)) throw new Error('claim invariant: expected matching fixture');
   if (fresh) {
-    if (!await mutate(pool, run, 'dispatch')) return reply('lost_lease');
+    if (!await mutate(pool, run, 'dispatch', undefined, isModel ? { step: 'provider' } : undefined)) return reply('lost_lease');
     await onBarrier?.('potentially_dispatched');
   }
+  async function checkpoint(result: Result | ModelResult, span?: SpanEvent, tool?: ToolSpan) {
+    await onBarrier?.('before_checkpoint');
+    if (!await mutate(pool, run, 'checkpoint', result, span, tool)) return reply('lost_lease');
+    await onBarrier?.('checkpointed');
+    return finish('succeeded');
+  }
+  if (run.task !== task && selection) {
+    const renewalStarted = performance.now();
+    const renewed = await mutate(pool, run, 'renew', leaseMs ?? 32_000);
+    const remaining = (renewed?.remaining_ms ?? 0) - Math.ceil(performance.now() - renewalStarted);
+    if (remaining <= 100) return reply('lost_lease');
+    let chat: ChatResult;
+    try {
+      chat = await selection.adapter.chat(modelRequest(run.task, payload), AbortSignal.timeout(remaining - 100));
+    } catch {
+      return finish('failed', { step: 'provider', outcome: 'unknown' });
+    }
+    const span = { step: 'provider', outcome: 'succeeded', usage: chat.usage } as const;
+    const startedAt = new Date();
+    const started = performance.now();
+    const result = modelResult(run.task, chat);
+    const latencyMs = Math.round(performance.now() - started);
+    if (!result) return finish('denied', span, { step: 'tool_policy', startedAt, latencyMs });
+    return checkpoint(result, span, 'length' in result ? { step: 'text_length', startedAt, latencyMs } : undefined);
+  }
+  const trustedUrl = url!;
   async function request(method: 'POST' | 'GET') {
-    const renewed = await mutate(pool, run, 'renew', leaseMs);
+    const step = method === 'POST' ? 'fixture_post' : 'fixture_get';
+    const renewed = await mutate(pool, run, 'renew', leaseMs ?? 5000, { step });
     const remaining = renewed?.remaining_ms ?? 0;
     if (remaining <= 100) return null;
-    return receipt(trustedUrl, run.effect_key, payload, Math.min(2000, remaining - 100), method);
+    const result = await receipt(trustedUrl, run.effect_key, payload, Math.min(2000, remaining - 100), method);
+    return await mutate(pool, run, 'observe', undefined, { step, outcome: typeof result === 'string' ? result : 'succeeded' }) ? result : null;
   }
   // Only the worker that committed the intent transition may try POST. A recovery does GET only.
   let result = fresh ? await request('POST') : undefined;
@@ -147,8 +203,5 @@ export async function work(pool: Pool, configuredUrl: string | undefined, { id, 
   if (result === null) return reply('lost_lease');
   if (result === 'transient') return finish(run.generation < run.max_attempts ? 'receipt_retry' : 'failed');
   if (result === 'invalid') return finish('failed');
-  await onBarrier?.('before_checkpoint');
-  if (!await mutate(pool, run, 'checkpoint', result)) return reply('lost_lease');
-  await onBarrier?.('checkpointed');
-  return finish('succeeded');
+  return checkpoint(result);
 }

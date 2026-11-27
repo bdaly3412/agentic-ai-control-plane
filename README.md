@@ -6,7 +6,7 @@ Retrying can duplicate the effect. Stopping every interrupted run throws away wo
 
 This is intentionally a single-operator CLI and one database. It makes the recovery policy inspectable and reproducible without a broker, hosted service, or paid model. The synthetic effect fixture controls when a request takes effect and when the acknowledgment arrives, so tests can verify both facts independently.
 
-**Current scope:** the PostgreSQL worker runs one synthetic effect task. It records failed execution separately from dead-letter disposition and retries transient receipt lookups within the run's budget, never the effect POST. Two model protocol adapters are available through a separate local probe and library API; they are not wired into durable tasks yet.
+**Current scope:** one PostgreSQL worker runs a synthetic effect task, a model text task, and a model task with one read-only tool. It records attempts, effect certainty, failure disposition and metadata spans. Transient fixture receipt lookups can retry; an ambiguous effect or chat POST never does. A separate scripted evaluation reports execution, grades and accounting coverage independently.
 
 ## Run locally (Bash / Git Bash)
 
@@ -36,18 +36,24 @@ npm run cp -- status '<run ID from run>'
 npm run cp -- resume '<run ID from run>'
 ```
 
-`resume` handles one eligible run per invocation, or prints `null` when none is claimed. `cancel <run ID>` wins only before dispatch begins; it cannot undo an in-flight effect. Stop the fixture with Ctrl-C and `docker compose down` to discard the test database.
+`resume` handles one eligible run per invocation, or prints `null` when none is claimed. `cancel <run ID>` wins only before dispatch begins; it cannot undo an in-flight effect. You can stop the fixture with Ctrl-C after this demo. Keep PostgreSQL running for the optional examples below, then `docker compose down` to discard it.
 
-### Optional: probe both model protocols locally
+### Run a durable model task locally
 
-With Ollama running on `127.0.0.1:11434` and a model shown by `ollama list` (replace the tag if needed):
+After migrating the disposable database, start `ollama serve` if needed. With Ollama on `127.0.0.1:11434` and a model shown by `ollama list` (replace the tag if needed):
 
 ```bash
-npm run cp -- probe ollama --model qwen2.5-coder:7b
-npm run cp -- probe openai-compatible --model qwen2.5-coder:7b --port 11434
+export CP_MODEL=qwen2.5-coder:7b CP_PROVIDER_URL=http://127.0.0.1:11434 CP_PROVIDER_AUTH=none
+npm run cp -- run model-text-v1 --provider ollama --message 'Reply with a brief greeting.'
+npm run cp -- run model-text-v1 --provider openai-compatible --message 'Reply with a brief greeting.'
+npm run cp -- status '<run ID>'
 ```
 
-The probes make one non-streaming request each and do not create durable runs. See [provider configuration and limitations](docs/providers.md).
+Both commands use the same local engine through different wire protocols. `model-text-length-v1` allows exactly one `text_length` call; models that don't return a valid call fail rather than invoking another tool. `cp probe` is available for testing a protocol without PostgreSQL. See [provider configuration](docs/providers.md).
+
+### Reproduce the evaluation
+
+With `CP_TEST_DATABASE_URL` still pointing to the disposable database and the project built, run `npm run -s eval:v1 > report.json`. The harness drives the built CLI and PostgreSQL through 12 fixed cases and three replicates, using scripted HTTP, not model inference. See [benchmark methodology](docs/benchmarking.md).
 
 ## How the proof works
 
@@ -74,7 +80,9 @@ Acceptance requires a completed, successful run with `headSha` equal to `$sha`. 
 - [Architecture](docs/architecture.md) — lifecycle, journal, ownership, and recovery.
 - [Testing strategy](docs/testing-strategy.md) — real PostgreSQL, crash barriers, and what is counted.
 - [Security](docs/security.md) — trust boundaries, data handling, and limits.
+- [Telemetry](docs/telemetry.md) — persisted span fields and GenAI mapping.
 - [Providers](docs/providers.md) — protocol differences, local probes, and library configuration.
+- [Benchmarking](docs/benchmarking.md) — fixture matrix, grading, timing and synthetic cost coverage.
 - [Engineering defence](docs/DEFENCE.md) — design choices and rejected alternatives.
 - [Architecture decisions](docs/adr/) — decision records for changes with lasting consequences.
 - [Contributing](CONTRIBUTING.md) — how to test, document, and review a change.
