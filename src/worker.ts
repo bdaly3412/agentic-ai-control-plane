@@ -22,7 +22,7 @@ async function claim(pool: Pool, id: string | undefined, leaseMs: number | undef
       WHERE ($1::uuid IS NULL OR id = $1)
         AND (state = 'queued' OR (state = 'running' AND lease_until <= clock_timestamp()))
         AND (next_attempt_at IS NULL OR next_attempt_at <= clock_timestamp())
-        AND (fixture_url = ANY($2::text[]) OR model_fingerprint = ANY($3::text[])
+        AND (task || '|' || fixture_url = ANY($2::text[]) OR model_fingerprint = ANY($3::text[])
           OR effect_state = 'checkpointed' OR deadline_at <= clock_timestamp()
           OR (model_fingerprint IS NOT NULL AND effect_state = 'potentially_dispatched'))
       ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED`, [id ?? null, urls, fingerprints]);
@@ -39,7 +39,7 @@ async function claim(pool: Pool, id: string | undefined, leaseMs: number | undef
         SET state = 'running', generation = generation + 1, next_attempt_at = NULL,
             lease_until = least(deadline_at, clock_timestamp() + $2::integer * interval '1 millisecond')
         WHERE id = $1 AND generation < max_attempts AND deadline_at > clock_timestamp()
-          AND (fixture_url = ANY($3::text[]) OR model_fingerprint = ANY($4::text[]))
+          AND (task || '|' || fixture_url = ANY($3::text[]) OR model_fingerprint = ANY($4::text[]))
         RETURNING *`, [run.id, leaseMs ?? (run.task === task || run.task === s3Task ? 5000 : 32_000), urls, fingerprints]);
       const claimed = result.rows[0];
       if (claimed) {
@@ -144,7 +144,8 @@ async function receipt(url: string, key: string, payload: Payload, timeout: numb
 export async function work(pool: Pool, configuredUrl: string | undefined, { id, leaseMs, models = [], s3, onBarrier }: WorkOptions = {}) {
   if (leaseMs !== undefined && (!Number.isInteger(leaseMs) || leaseMs < 250 || leaseMs > 60_000)) throw new Error('invalid lease duration');
   const url = configuredUrl ? fixtureUrl(configuredUrl) : undefined;
-  const urls = [url, s3?.url].filter((value): value is string => value !== undefined);
+  // Bind each target to its task so a row can only be claimed by a worker configured for that exact task + target.
+  const urls = [url === undefined ? undefined : `${task}|${url}`, s3 ? `${s3Task}|${s3.url}` : undefined].filter((value): value is string => value !== undefined);
   const claimed = await claim(pool, id, leaseMs, urls, models.map(({ fingerprint }) => fingerprint));
   if (!claimed || 'outcome' in claimed) return claimed;
   const run = claimed;

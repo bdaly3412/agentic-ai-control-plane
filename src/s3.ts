@@ -71,7 +71,8 @@ async function call(target: S3Target, request: Signed, timeout: number): Promise
   } catch {
     return 'transient';
   }
-  if (response.status === 429 || response.status >= 500) {
+  // 401/403 are treated like an unavailable service: the lookup is retried within the bound, never concluded as "no object".
+  if (response.status === 429 || response.status === 401 || response.status === 403 || response.status >= 500) {
     void response.body?.cancel().catch(() => {});
     return 'transient';
   }
@@ -93,7 +94,7 @@ async function call(target: S3Target, request: Signed, timeout: number): Promise
     return 'transient';
   }
   try {
-    return { status: response.status, headers: response.headers, body: new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)) };
+    return { status: response.status, headers: response.headers, body: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks, size)) };
   } catch {
     return 'invalid';
   }
@@ -112,7 +113,7 @@ function parseVersions(xml: string): { entries: Entry[]; truncated: boolean } | 
     const field = (name: string) => unescapeXml(new RegExp(`<${name}>([^<]*)</${name}>`).exec(inner)?.[1] ?? '');
     entries.push({ kind, key: field('Key'), versionId: field('VersionId'), isLatest: field('IsLatest') === 'true', etag: field('ETag'), size: Number(field('Size')) });
   }
-  return { entries, truncated: /<IsTruncated>true<\/IsTruncated>/.test(xml) };
+  return { entries, truncated: !/<IsTruncated>false<\/IsTruncated>/.test(xml) };
 }
 
 /** The one write. A 200 only means "the service answered"; proof comes from lookup(). */
@@ -145,7 +146,7 @@ export async function lookup(target: S3Target, key: string, payload: Payload, ti
   const expected = bodyHash(body);
   const object = await call(target, { method: 'GET', path: `${bucketPath(target)}/${name}`, query: { versionId: entry.versionId } }, timeout);
   if (typeof object === 'string') return object;
-  if (object.status !== 200 || object.body.length > maxBody) return 'invalid';
+  if (object.status !== 200 || Buffer.byteLength(object.body) > maxBody) return 'invalid';
   const { headers } = object;
   if (object.body !== body || bodyHash(object.body) !== expected || headers.get('x-amz-meta-cp-effect-key') !== key ||
       headers.get('x-amz-meta-cp-payload-sha256') !== expected || headers.get('x-amz-version-id') !== entry.versionId ||
