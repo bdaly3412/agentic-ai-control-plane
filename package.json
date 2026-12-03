@@ -13,7 +13,9 @@
     "test": "npm run build && vitest run",
     "test:unit": "vitest run test/task.test.ts test/evaluation/",
     "test:contract": "vitest run test/contract",
-    "test:integration": "npm run build && vitest run test/integration.test.ts test/model.test.ts test/evaluation-db.test.ts",
+    "test:integration": "npm run build && vitest run test/integration.test.ts test/model.test.ts test/evaluation-db.test.ts test/s3-recovery.test.ts",
+    "test:s3": "npm run build && vitest run test/s3-recovery.test.ts",
+    "test:sandbox": "npm run build && vitest run --config vitest.sandbox.config.ts",
     "test:crash": "npm run build && vitest run test/durability.test.ts",
     "cp": "node dist/cli.js",
     "eval:v1": "node dist/evaluation/cli.js"
