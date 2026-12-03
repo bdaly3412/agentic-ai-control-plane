@@ -17,11 +17,13 @@ const list = (items: string, flag = '<IsTruncated>false</IsTruncated>') =>
 const good = { 'x-amz-meta-cp-effect-key': key, 'x-amz-meta-cp-payload-sha256': hash, 'x-amz-version-id': 'v1' };
 
 let server: Server | undefined;
+let gets = 0;
 afterEach(async () => { await new Promise<void>((r) => { server?.closeAllConnections(); server ? server.close(() => r()) : r(); }); server = undefined; });
 
 async function run(xml: string, objectStatus = 200, objectBody_ = body, headers: Record<string, string> = good, listStatus = 200) {
   server = createServer((request, response) => {
     if (request.url?.includes('versions')) return void response.writeHead(listStatus).end(xml);
+    gets++;
     response.writeHead(objectStatus, headers).end(objectBody_);
   });
   await new Promise<void>((r) => server!.listen(0, '127.0.0.1', r));
@@ -53,7 +55,10 @@ describe('s3 lookup proof', () => {
     expect(await run(list(entry()), 200, body, { ...good, 'x-amz-meta-cp-payload-sha256': 'c'.repeat(64) })).toBe('invalid');
     expect(await run(list(entry()), 200, body, { ...good, 'x-amz-version-id': 'v9' })).toBe('invalid');
     expect(await run(list(entry()), 200, body.replace('proof', 'other'))).toBe('invalid');
-    expect(await run(list(entry({ size: Buffer.byteLength(body) + 3 })), 200, `\uFEFF${body}`)).toBe('invalid');
+    // Listing size matches the expected body, so only the byte-exact body comparison can reject a BOM-prefixed body.
+    gets = 0;
+    expect(await run(list(entry()), 200, `\uFEFF${body}`)).toBe('invalid');
+    expect(gets).toBe(1);
     expect(await run(list(entry()), 404)).toBe('invalid');
   });
   test('service errors are transient, never a conclusion about the object', async () => {
