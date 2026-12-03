@@ -11,12 +11,13 @@ export type ProxyMode = 'normal' | 'hold_put_reply';
 export async function startProxy(backendBase: string, bucket: string) {
   const backend = new URL(backendBase);
   const state = { mode: 'normal' as ProxyMode, lookupFailures: [] as LookupFailure[] };
-  const counts = { puts: 0, lists: 0, gets: 0, failedReads: 0 };
+  const counts = { puts: 0, lists: 0, gets: 0, failedReads: 0, other: 0 };
   const held: ServerResponse[] = [];
   const handler = (incoming: IncomingMessage, outgoing: ServerResponse) => {
     const url = new URL(incoming.url ?? '/', 'http://x');
     const isList = incoming.method === 'GET' && url.searchParams.has('versions');
     const isWrite = incoming.method === 'PUT' && url.pathname.startsWith(`/${bucket}/`);
+    if (incoming.method !== 'GET' && !isWrite) counts.other++;
     if (incoming.method === 'GET') {
       if (isList) counts.lists++; else counts.gets++;
       const failure = state.lookupFailures.shift();

@@ -40,7 +40,10 @@ export function defineScenarios(backend: () => Backend, title: string) {
         await exited;
       }
       children.clear();
+      // The worker may only ever PUT the one object and GET; any DELETE/POST/other request is a failure.
+      const other = proxy?.counts.other;
       try { await proxy?.close(); } finally { if (db) await closeTestDb(db); }
+      expect(other).toBe(0);
     });
 
     const target = (): S3Target => ({ url: proxy.url, accessKey: direct.accessKey, secretKey: direct.secretKey });
