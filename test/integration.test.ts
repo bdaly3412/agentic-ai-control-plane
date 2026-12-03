@@ -37,9 +37,9 @@ async function cli(...args: string[]) {
 test('built CLI migrates idempotently, runs the versioned task, and reports attempt history', async () => {
   fixture = await startFixture();
   await expect(cli('readiness')).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining('database_not_ready') });
-  await expect(cli('migrate')).resolves.toEqual({ ready: true, migration: 3 });
-  await expect(cli('migrate')).resolves.toEqual({ ready: true, migration: 3 });
-  await expect(cli('readiness')).resolves.toEqual({ ready: true, migration: 3 });
+  await expect(cli('migrate')).resolves.toEqual({ ready: true, migration: 4 });
+  await expect(cli('migrate')).resolves.toEqual({ ready: true, migration: 4 });
+  await expect(cli('readiness')).resolves.toEqual({ ready: true, migration: 4 });
   await expect(cli('run', 'fake-effect-v1', '--provider', 'not-fake')).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining('--provider fake') });
   const response = await cli('run', 'fake-effect-v1', '--provider', 'fake', '--message', 'cli smoke') as { id: string };
   expect(response).toMatchObject({ id: expect.any(String), outcome: 'succeeded' });
@@ -84,7 +84,7 @@ test('migration upgrades populated v1 and v2 rows in place without changing hist
   ]);
   await expect(cli('readiness')).rejects.toMatchObject({ code: 1 });
   await migrate(pool);
-  await expect(cli('readiness')).resolves.toEqual({ ready: true, migration: 3 });
+  await expect(cli('readiness')).resolves.toEqual({ ready: true, migration: 4 });
   expect((await pool.query('SELECT * FROM runs ORDER BY id')).rows).toEqual(v2.map((row) => ({ ...row, model_fingerprint: null })));
   expect((await pool.query('SELECT * FROM attempts ORDER BY run_id, generation')).rows).toEqual(previous);
   await expect(work(pool, undefined, { id: checkpointId })).resolves.toEqual({ id: checkpointId, outcome: 'succeeded' });
