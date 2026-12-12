@@ -103,7 +103,7 @@ Look for `state: "succeeded"`, `effectState: "checkpointed"`, and one attempt in
 
 ### 4. See crash recovery in action
 
-In the first terminal, run `npm run test:crash`. The tests start their own fixture and kill real worker subprocesses. Look for the cases where a matching receipt recovers the run without another POST and where no usable receipt leads to `effect_outcome_unknown`.
+In the first terminal, run `npm run test:crash -- --reporter=verbose`. The tests start their own fixture and kill real worker subprocesses. The default reporter prints only a file-level summary; `--reporter=verbose` lists each case by name, including where a matching receipt recovers the run without another POST and where no usable receipt leaves `effect_outcome_unknown`.
 
 For the full checks, run `npm run typecheck`, `npm run lint`, and `npm test -- --reporter=verbose`. Stop the manual fixture with Ctrl+C when done. Keep PostgreSQL for the optional examples below, or run `docker compose down` to discard the local test database.
 
