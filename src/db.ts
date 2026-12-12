@@ -10,8 +10,9 @@ import { effectKey, fixtureUrl, parsePayload, provider, task } from './task.js';
 import type { Payload } from './task.js';
 import type { ModelSelection, ModelTask } from './model.js';
 import { runSpans } from './spans.js';
+import { s3Provider, s3Task, s3Url } from './s3.js';
 
-const migrations = ['001_initial.sql', '002_run_lifecycle.sql', '003_model_runs_and_spans.sql'];
+const migrations = ['001_initial.sql', '002_run_lifecycle.sql', '003_model_runs_and_spans.sql', '004_s3_sandbox_task.sql'];
 
 export function openDb(connection: string | undefined, schema = 'public') {
   if (!connection) throw new Error('DATABASE_URL is required');
@@ -70,6 +71,16 @@ export async function enqueue(pool: Pool, url: string, input: Payload) {
   const payload = parsePayload(input);
   await drizzle(pool).insert(runs).values({
     id, task, provider, fixtureUrl: fixtureUrl(url), payload, effectKey: effectKey(id, payload),
+    maxAttempts: 3, deadlineAt: sql`clock_timestamp() + interval '5 minutes'`,
+  });
+  return id;
+}
+
+export async function enqueueS3(pool: Pool, url: string, input: Payload) {
+  const id = randomUUID();
+  const payload = parsePayload(input);
+  await drizzle(pool).insert(runs).values({
+    id, task: s3Task, provider: s3Provider, fixtureUrl: s3Url(url), payload, effectKey: effectKey(id, payload, s3Task),
     maxAttempts: 3, deadlineAt: sql`clock_timestamp() + interval '5 minutes'`,
   });
   return id;

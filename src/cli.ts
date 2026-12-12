@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
-import { cancel, enqueue, enqueueModel, migrate, openDb, readiness, status } from './db.js';
+import { cancel, enqueue, enqueueModel, enqueueS3, migrate, openDb, readiness, status } from './db.js';
 import { createProvider, ProviderError } from './providers/index.js';
 import { modelKinds, modelLength, modelSelection, modelText } from './model.js';
 import type { ModelSelection } from './model.js';
 import { startFixture } from './fixture.js';
 import { fixtureUrl, provider, task, uuidPattern } from './task.js';
 import { work } from './worker.js';
+import { s3Provider, s3Target, s3Task } from './s3.js';
 
 const usage = `cp run ${task} --provider ${provider} [--message <text>]
+cp run ${s3Task} --provider ${s3Provider} [--message <text>]   (needs CP_S3_URL, CP_S3_ACCESS_KEY, CP_S3_SECRET_KEY)
 cp run <${modelText}|${modelLength}> --provider <openai-compatible|ollama> --message <text>
 cp status [id] | cp resume [id] | cp cancel <id>
 cp readiness | cp migrate | cp fixture
@@ -42,6 +44,7 @@ async function main() {
     }
     case 'run':
       if (positionals.length !== 1 || !(argument === task && values.provider === provider) &&
+        !(argument === s3Task && values.provider === s3Provider) &&
         !(modelTask && modelKind && typeof values.message === 'string')) throw new UsageError();
       break;
     case 'status': case 'resume': case 'cancel':
@@ -64,11 +67,14 @@ async function main() {
     switch (command) {
       case 'run': {
         const selection = modelTask && modelKind ? modelSelection(modelKind) : undefined;
-        const url = selection ? undefined : fixtureUrl(process.env.CP_FAKE_URL);
+        const s3 = argument === s3Task ? s3Target() : undefined;
+        if (argument === s3Task && !s3) throw new UsageError();
+        const url = selection || s3 ? undefined : fixtureUrl(process.env.CP_FAKE_URL);
         const payload = { message: typeof values.message === 'string' ? values.message : 'hello' };
-        const id = modelTask && selection ? await enqueueModel(pool, modelTask, selection, payload) : await enqueue(pool, url!, payload);
+        const id = modelTask && selection ? await enqueueModel(pool, modelTask, selection, payload)
+          : s3 ? await enqueueS3(pool, s3.url, payload) : await enqueue(pool, url!, payload);
         try {
-          result = await work(pool, url, { id, models: selection ? [selection] : [] }) ?? { id, outcome: 'not_claimed' };
+          result = await work(pool, url, { id, models: selection ? [selection] : [], ...(s3 ? { s3 } : {}) }) ?? { id, outcome: 'not_claimed' };
         } catch {
           console.error(JSON.stringify({ error: 'run_interrupted', id }));
           process.exitCode = 1;
@@ -82,7 +88,8 @@ async function main() {
           try { models.push(modelSelection(kind)); }
           catch (error) { if (!(error instanceof ProviderError)) throw error; }
         }
-        result = await work(pool, process.env.CP_FAKE_URL, { id: argument, models });
+        const s3 = s3Target();
+        result = await work(pool, process.env.CP_FAKE_URL, { id: argument, models, ...(s3 ? { s3 } : {}) });
         break;
       }
       case 'status': result = await status(pool, argument); break;

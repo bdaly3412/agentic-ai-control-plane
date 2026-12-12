@@ -169,6 +169,7 @@ Look for a completed run with conclusion `success` and a `headSha` matching your
 - [Security](docs/security.md) — trust boundaries, data handling, and limits.
 - [Telemetry](docs/telemetry.md) — persisted span fields and GenAI mapping.
 - [Providers](docs/providers.md) — protocol differences, local probes, and library configuration.
+- [Sandbox pilot](docs/sandbox-pilot.md) — recovery against a real S3 service, and what to do on an unknown outcome.
 - [Benchmarking](docs/benchmarking.md) — fixture matrix, grading, timing and synthetic cost coverage.
 - [Engineering defence](docs/DEFENCE.md) — design choices and rejected alternatives.
 - [Architecture decisions](docs/adr/) — decision records for changes with lasting consequences.

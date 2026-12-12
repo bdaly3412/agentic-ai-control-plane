@@ -17,7 +17,7 @@ export function parsePayload(value: unknown): Payload {
 }
 
 export function effectKey(id: string, payload: Payload, name: string = task) {
-  return createHash('sha256').update(JSON.stringify([id, name, name === task ? 'echo' : 'chat', payload.message])).digest('hex');
+  return createHash('sha256').update(JSON.stringify([id, name, name === task ? 'echo' : name === 's3-object-v1' ? 'put' : 'chat', payload.message])).digest('hex');
 }
 
 export function fixtureUrl(value: string | undefined) {

@@ -13,3 +13,5 @@ The same worker runs `model-text-v1` and `model-text-length-v1` through either p
 `status <id>` joins attempt history with allowlisted step spans. Provider spans report available usage only; span latency covers the journal marker to durable close, not network round trip alone. See [Providers](providers.md) for supported wire formats and [Security](security.md) for data boundaries.
 
 See [queue ADR](adr/001-postgresql-queue.md) and [effect recovery ADR](adr/002-effect-recovery.md).
+
+The v0.2 pilot adds one task, `s3-object-v1`, that writes a single object to a versioned bucket on a loopback S3 service (`fixture_url` holds the bucket URL). The journal, fencing and bounded GET-only retry are unchanged. After the dispatch marker the worker only reads: a lookup is positive when exactly one version of the key exists and its body and metadata bind it to this run's effect key and payload; extra versions, a delete marker, a mismatch or an absent object end as `effect_outcome_unknown`. See the [sandbox pilot](sandbox-pilot.md) and [ADR 005](adr/005-s3-sandbox-recovery.md).

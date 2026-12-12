@@ -6,27 +6,29 @@ import type { Payload, Result } from './task.js';
 import { modelRequest, modelResult } from './model.js';
 import type { ModelResult, ModelSelection } from './model.js';
 import type { ChatResult } from './providers/index.js';
+import { lookup as s3Lookup, put as s3Put, s3Task } from './s3.js';
+import type { S3Result, S3Target } from './s3.js';
 import { endSpans, recordToolSpan, startSpan } from './spans.js';
 import type { SpanOutcome, SpanStep, ToolSpan, Usage } from './spans.js';
 
 type Outcome = 'succeeded' | 'failed' | 'receipt_retry' | 'lost_lease';
 type Barrier = 'claimed' | 'potentially_dispatched' | 'before_checkpoint' | 'checkpointed';
-type WorkOptions = { id?: string; leaseMs?: number; models?: readonly ModelSelection[]; onBarrier?: (point: Barrier) => Promise<void> };
+type WorkOptions = { id?: string; leaseMs?: number; models?: readonly ModelSelection[]; s3?: S3Target; onBarrier?: (point: Barrier) => Promise<void> };
 
 // Row selection and generation advance are one transaction, separate from all HTTP I/O.
-async function claim(pool: Pool, id: string | undefined, leaseMs: number | undefined, url: string | undefined, fingerprints: string[]) {
+async function claim(pool: Pool, id: string | undefined, leaseMs: number | undefined, urls: string[], fingerprints: string[]) {
   return tx(pool, async (client): Promise<LockedRun | { id: string; outcome: Outcome } | null> => {
     const selected = await client.query<LockedRun>(`SELECT * FROM runs
       WHERE ($1::uuid IS NULL OR id = $1)
         AND (state = 'queued' OR (state = 'running' AND lease_until <= clock_timestamp()))
         AND (next_attempt_at IS NULL OR next_attempt_at <= clock_timestamp())
-        AND (fixture_url = $2 OR model_fingerprint = ANY($3::text[])
+        AND (task || '|' || fixture_url = ANY($2::text[]) OR model_fingerprint = ANY($3::text[])
           OR effect_state = 'checkpointed' OR deadline_at <= clock_timestamp()
           OR (model_fingerprint IS NOT NULL AND effect_state = 'potentially_dispatched'))
-      ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED`, [id ?? null, url ?? null, fingerprints]);
+      ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED`, [id ?? null, urls, fingerprints]);
     const run = selected.rows[0];
     if (!run) return null;
-    const uncertainModel = run.task !== task && run.effect_state === 'potentially_dispatched';
+    const uncertainModel = run.task !== task && run.task !== s3Task && run.effect_state === 'potentially_dispatched';
     if (run.state === 'running') {
       await finishAttempt(client, run.id, run.generation, 'lease_expired');
       await endSpans(client, run, null, 'interrupted');
@@ -37,8 +39,8 @@ async function claim(pool: Pool, id: string | undefined, leaseMs: number | undef
         SET state = 'running', generation = generation + 1, next_attempt_at = NULL,
             lease_until = least(deadline_at, clock_timestamp() + $2::integer * interval '1 millisecond')
         WHERE id = $1 AND generation < max_attempts AND deadline_at > clock_timestamp()
-          AND (fixture_url = $3 OR model_fingerprint = ANY($4::text[]))
-        RETURNING *`, [run.id, leaseMs ?? (run.task === task ? 5000 : 32_000), url ?? null, fingerprints]);
+          AND (task || '|' || fixture_url = ANY($3::text[]) OR model_fingerprint = ANY($4::text[]))
+        RETURNING *`, [run.id, leaseMs ?? (run.task === task || run.task === s3Task ? 5000 : 32_000), urls, fingerprints]);
       const claimed = result.rows[0];
       if (claimed) {
         await client.query('INSERT INTO attempts (run_id, generation) VALUES ($1, $2)', [claimed.id, claimed.generation]);
@@ -72,7 +74,7 @@ const mutations = {
 
 type SpanEvent = { step: SpanStep; outcome?: SpanOutcome; usage?: Usage };
 
-async function mutate(pool: Pool, run: LockedRun, change: Mutation, arg?: number | Result | ModelResult,
+async function mutate(pool: Pool, run: LockedRun, change: Mutation, arg?: number | Result | S3Result | ModelResult,
   span?: SpanEvent, tool?: ToolSpan) {
   const [set, expected] = mutations[change];
   return tx(pool, async (client) => {
@@ -139,10 +141,12 @@ async function receipt(url: string, key: string, payload: Payload, timeout: numb
   }
 }
 
-export async function work(pool: Pool, configuredUrl: string | undefined, { id, leaseMs, models = [], onBarrier }: WorkOptions = {}) {
+export async function work(pool: Pool, configuredUrl: string | undefined, { id, leaseMs, models = [], s3, onBarrier }: WorkOptions = {}) {
   if (leaseMs !== undefined && (!Number.isInteger(leaseMs) || leaseMs < 250 || leaseMs > 60_000)) throw new Error('invalid lease duration');
   const url = configuredUrl ? fixtureUrl(configuredUrl) : undefined;
-  const claimed = await claim(pool, id, leaseMs, url, models.map(({ fingerprint }) => fingerprint));
+  // Bind each target to its task so a row can only be claimed by a worker configured for that exact task + target.
+  const urls = [url === undefined ? undefined : `${task}|${url}`, s3 ? `${s3Task}|${s3.url}` : undefined].filter((value): value is string => value !== undefined);
+  const claimed = await claim(pool, id, leaseMs, urls, models.map(({ fingerprint }) => fingerprint));
   if (!claimed || 'outcome' in claimed) return claimed;
   const run = claimed;
   const reply = (outcome: Outcome) => ({ id: run.id, outcome });
@@ -155,21 +159,22 @@ export async function work(pool: Pool, configuredUrl: string | undefined, { id, 
   const payload = parsePayload(run.payload);
   if (run.effect_key !== effectKey(run.id, payload, run.task)) throw new Error('persisted effect key does not match the run and payload');
   const fresh = run.effect_state === 'intent';
-  const isModel = run.task !== task;
+  const isModel = run.task !== task && run.task !== s3Task;
   const selection = isModel ? models.find(({ kind, fingerprint }) => kind === run.provider && fingerprint === run.model_fingerprint) : undefined;
   if (isModel && (!selection || !fresh)) throw new Error('claim invariant: expected matching model intent');
-  if (!isModel && (!url || run.fixture_url !== url)) throw new Error('claim invariant: expected matching fixture');
+  const target = run.task === s3Task ? s3?.url : url;
+  if (!isModel && (!target || run.fixture_url !== target)) throw new Error('claim invariant: expected matching fixture');
   if (fresh) {
     if (!await mutate(pool, run, 'dispatch', undefined, isModel ? { step: 'provider' } : undefined)) return reply('lost_lease');
     await onBarrier?.('potentially_dispatched');
   }
-  async function checkpoint(result: Result | ModelResult, span?: SpanEvent, tool?: ToolSpan) {
+  async function checkpoint(result: Result | S3Result | ModelResult, span?: SpanEvent, tool?: ToolSpan) {
     await onBarrier?.('before_checkpoint');
     if (!await mutate(pool, run, 'checkpoint', result, span, tool)) return reply('lost_lease');
     await onBarrier?.('checkpointed');
     return finish('succeeded');
   }
-  if (run.task !== task && selection) {
+  if (run.task !== task && run.task !== s3Task && selection) {
     const renewalStarted = performance.now();
     const renewed = await mutate(pool, run, 'renew', leaseMs ?? 32_000);
     const remaining = (renewed?.remaining_ms ?? 0) - Math.ceil(performance.now() - renewalStarted);
@@ -188,20 +193,24 @@ export async function work(pool: Pool, configuredUrl: string | undefined, { id, 
     if (!result) return finish('denied', span, { step: 'tool_policy', startedAt, latencyMs });
     return checkpoint(result, span, 'length' in result ? { step: 'text_length', startedAt, latencyMs } : undefined);
   }
-  const trustedUrl = url!;
+  const trustedUrl = url ?? '';
   async function request(method: 'POST' | 'GET') {
     const step = method === 'POST' ? 'fixture_post' : 'fixture_get';
     const renewed = await mutate(pool, run, 'renew', leaseMs ?? 5000, { step });
     const remaining = renewed?.remaining_ms ?? 0;
     if (remaining <= 100) return null;
-    const result = await receipt(trustedUrl, run.effect_key, payload, Math.min(2000, remaining - 100), method);
-    return await mutate(pool, run, 'observe', undefined, { step, outcome: typeof result === 'string' ? result : 'succeeded' }) ? result : null;
+    const timeout = Math.min(2000, remaining - 100);
+    const result = s3 && run.task === s3Task
+      ? method === 'POST' ? await s3Put(s3, run.effect_key, payload, timeout) : await s3Lookup(s3, run.effect_key, payload, timeout)
+      : await receipt(trustedUrl, run.effect_key, payload, timeout, method);
+    const outcome = typeof result !== 'string' || result === 'sent' ? 'succeeded' : result;
+    return await mutate(pool, run, 'observe', undefined, { step, outcome }) ? result : null;
   }
   // Only the worker that committed the intent transition may try POST. A recovery does GET only.
   let result = fresh ? await request('POST') : undefined;
-  if (result === undefined || result === 'invalid' || result === 'transient') result = await request('GET');
+  if (result === undefined || result === 'sent' || result === 'invalid' || result === 'transient') result = await request('GET');
   if (result === null) return reply('lost_lease');
   if (result === 'transient') return finish(run.generation < run.max_attempts ? 'receipt_retry' : 'failed');
-  if (result === 'invalid') return finish('failed');
+  if (result === 'invalid' || result === 'sent') return finish('failed');
   return checkpoint(result);
 }
